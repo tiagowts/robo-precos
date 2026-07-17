@@ -1,0 +1,23 @@
+# Credenciais (NUNCA subir para o GitHub!)
+credentials.json
+*.key
+*.p12
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Ambiente virtual
+venv/
+env/
+.env
+
+# VS Code
+.vscode/
+
+# Sistema
+.DS_Store
+Thumbs.db
