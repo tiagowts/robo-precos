@@ -79,7 +79,9 @@ def conectar_google_sheets():
 def ler_produtos(ss):
     """Lê todos os produtos da planilha."""
     sheet = ss.worksheet(SHEET_NAME)
-    registros = sheet.get_all_values()
+    registros = sheet.get("A7:K")  # garante até coluna K
+    if not registros:
+        registros = []
     produtos = []
 
     for i, row in enumerate(registros):
@@ -87,20 +89,22 @@ def ler_produtos(ss):
         if linha < DATA_START_ROW:
             continue
 
-        nome = (row[COL_PRODUTO - 1] or "").strip()
-        link = (row[COL_LINK - 1] or "").strip()
-        plataforma = (row[COL_PLATAFORMA - 1] or "").strip()
+        nome = (row[COL_PRODUTO - 1] if len(row) >= COL_PRODUTO else "").strip()
+        link = (row[COL_LINK - 1] if len(row) >= COL_LINK else "").strip()
+        plataforma = (row[COL_PLATAFORMA - 1] if len(row) >= COL_PLATAFORMA else "").strip()
 
         if not nome or not link or not plataforma:
             continue
 
+        mlb_id_raw = row[COL_MLB_ID - 1] if len(row) >= COL_MLB_ID else ""
+
         produtos.append({
             "linha": linha,
-            "categoria": (row[COL_CATEGORIA - 1] or "").strip(),
+            "categoria": (row[COL_CATEGORIA - 1] if len(row) >= COL_CATEGORIA else "").strip(),
             "nome": nome,
             "link": link,
             "plataforma": plataforma,
-            "mlb_id": (row[COL_MLB_ID - 1] or "").strip()
+            "mlb_id": (mlb_id_raw or "").strip()
         })
 
     return produtos
