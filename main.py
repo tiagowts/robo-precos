@@ -241,88 +241,93 @@ def extrair_mlb_id(link, mlb_id_coluna):
     return None
 
 
-def buscar_preco_mercadolivre(mlb_id, access_token=None):
+def buscar_preco_mercadolivre(mlb_id, produto_link=None):
     """Busca o preço do Mercado Livre extraindo da página do produto."""
-    url = f"https://www.mercadolivre.com.br/p/{mlb_id}"
+    # Usa o link do produto da planilha se disponível, senão monta a URL padrão
+    urls = []
+    if produto_link and "mercadolivre.com.br" in produto_link:
+        urls.append(produto_link.split("?")[0])  # limpa params de tracking
+    urls.append(f"https://www.mercadolivre.com.br/p/{mlb_id}")
+    urls.append(f"https://www.mercadolivre.com.br/MLB-{mlb_id.replace('MLB', '')}-_JM")
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Accept-Language": "pt-BR,pt;q=0.9",
-        "Accept": "text/html,application/xhtml+xml"
     }
 
-    try:
-        resp = requests.get(url, headers=headers, timeout=15)
+    html = None
+    for url in urls:
+        try:
+            resp = requests.get(url, headers=headers, timeout=15)
+            if resp.status_code == 200 and len(resp.text) > 1000:
+                html = resp.text
+                break
+        except Exception:
+            pass
 
-        if resp.status_code != 200:
-            # Tenta com /mlb-... no path
-            url2 = f"https://www.mercadolivre.com.br/MLB-{mlb_id.replace('MLB', '')}-_JM"
-            resp = requests.get(url2, headers=headers, timeout=15)
-
-        if resp.status_code != 200:
-            print(f"[ML] Página não encontrada para {mlb_id}")
-            return {"preco": None, "disponivel": False}
-
-        html = resp.text
-
-        preco = None
-
-        # Estratégia 1: JSON-LD (structured data)
-        match = re.search(
-            r'<script[^>]*type="application/ld\+json"[^>]*>([\s\S]*?)</script>', html
+    # Se requests falhou, tenta cloudscraper (dribla proteções)
+    if not html and HAS_CLOUDSCRAPER:
+        scraper = cloudscraper.create_scraper(
+            browser={"browser": "chrome", "platform": "windows", "desktop": True}
         )
-        if match:
+        for url in urls:
             try:
-                dados = json.loads(match.group(1))
-                if "offers" in dados and "price" in dados["offers"]:
-                    preco = float(dados["offers"]["price"])
+                resp = scraper.get(url, timeout=30)
+                if resp.status_code == 200 and len(resp.text) > 1000:
+                    html = resp.text
+                    break
             except Exception:
                 pass
 
-        # Estratégia 2: <meta itemprop="price" content="...">
-        if not preco:
-            match = re.search(r'<meta\s+itemprop="price"\s+content="([\d.]+)"', html)
-            if match:
-                preco = float(match.group(1))
+    if not html:
+        print(f"[ML] Página não acessível para {mlb_id}")
+        return {"preco": None, "disponivel": False}
 
-        # Estratégia 3: window.__INITIAL_STATE__
-        if not preco:
-            match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({[\s\S]*?});', html)
-            if match:
-                try:
-                    estado = json.loads(match.group(1))
-                    preco = (
-                        estado.get("initialState", {})
-                        .get("product", {})
-                        .get("price", 0)
-                    )
-                except Exception:
-                    pass
+    preco = None
 
-        # Estratégia 4: andes-money-amount__fraction no HTML
-        if not preco:
-            match = re.search(
-                r'andes-money-amount__fraction[^>]*>([\d.]+)<', html
-            )
-            if match:
-                preco = float(match.group(1).replace(".", ""))
+    # Estratégia 1: JSON-LD
+    match = re.search(
+        r'<script[^>]*type="application/ld\+json"[^>]*>([\s\S]*?)</script>', html
+    )
+    if match:
+        try:
+            dados = json.loads(match.group(1))
+            if "offers" in dados and "price" in dados["offers"]:
+                preco = float(dados["offers"]["price"])
+        except Exception:
+            pass
 
-        # Estratégia 5: "price":123.45 no HTML
-        if not preco:
-            match = re.search(r'"price"\s*:\s*([\d.]+)', html)
-            if match:
-                preco = float(match.group(1))
+    # Estratégia 2: <meta itemprop="price">
+    if not preco:
+        match = re.search(r'<meta\s+itemprop="price"\s+content="([\d.]+)"', html)
+        if match:
+            preco = float(match.group(1))
 
-        disponivel = "product-not-found" not in html and "404" not in html[:500]
+    # Estratégia 3: "price":123.45 no HTML
+    if not preco:
+        match = re.search(r'"price"\s*:\s*([\d.]+)', html)
+        if match:
+            preco = float(match.group(1))
 
-        if preco:
-            return {"preco": preco, "disponivel": disponivel}
-        else:
-            print(f"[ML] Não conseguiu extrair preço de {mlb_id}")
-            return {"preco": None, "disponivel": False}
+    # Estratégia 4: andes-money-amount__fraction
+    if not preco:
+        matches = re.findall(r'andes-money-amount__fraction[^>]*>([\d.]+)<', html)
+        if matches:
+            preco = float(matches[0].replace(".", ""))
 
-    except Exception as e:
-        print(f"[ML] Erro ao acessar {mlb_id}: {e}")
+    # Estratégia 5: R$ no texto
+    if not preco:
+        match = re.search(r'R\$\s*([\d.,]+)', html)
+        if match:
+            val = match.group(1).replace(".", "").replace(",", ".")
+            preco = float(val)
+
+    disponivel = "product-not-found" not in html and "404" not in html[:500]
+
+    if preco:
+        return {"preco": preco, "disponivel": disponivel}
+    else:
+        print(f"[ML] Não conseguiu extrair preço de {mlb_id}")
         return {"preco": None, "disponivel": False}
 
 
@@ -538,7 +543,7 @@ def main():
                 continue
 
             print(f"    MLB ID: {mlb_id}")
-            resultado = buscar_preco_mercadolivre(mlb_id)
+            resultado = buscar_preco_mercadolivre(mlb_id, p["link"])
 
             if resultado["preco"]:
                 print(f"    ✅ R$ {resultado['preco']}")
