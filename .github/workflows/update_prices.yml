@@ -2,10 +2,9 @@ name: 🤖 Robô de Preços
 
 on:
   schedule:
-    # Roda todo dia às 08:30 e 18:30 (horário de Brasília = UTC-3)
-    - cron: '30 11 * * *'   # 08:30 BRT = 11:30 UTC
-    - cron: '30 21 * * *'   # 18:30 BRT = 21:30 UTC
-  workflow_dispatch:  # permite executar manualmente pelo site do GitHub
+    - cron: '30 11 * * *'
+    - cron: '30 21 * * *'
+  workflow_dispatch:
 
 jobs:
   atualizar-precos:
@@ -24,12 +23,11 @@ jobs:
       - name: 📦 Instalar dependências
         run: |
           python -m pip install --upgrade pip
-          pip install -r robo_precos/requirements.txt
+          pip install -r requirements.txt
 
       - name: 🔑 Configurar credenciais
         run: |
-          # Salva o JSON de credenciais do Google em um arquivo
-          echo '${{ secrets.GOOGLE_CREDENTIALS }}' > robo_precos/credentials.json
+          echo '${{ secrets.GOOGLE_CREDENTIALS }}' > credentials.json
 
       - name: 🤖 Executar robô
         env:
@@ -41,5 +39,4 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WHATSAPP_API_URL: ${{ secrets.WHATSAPP_API_URL }}
         run: |
-          cd robo_precos
           python main.py
