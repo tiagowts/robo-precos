@@ -79,9 +79,7 @@ def conectar_google_sheets():
 def ler_produtos(ss):
     """Lê todos os produtos da planilha."""
     sheet = ss.worksheet(SHEET_NAME)
-    registros = sheet.get("A7:K")  # garante até coluna K
-    if not registros:
-        registros = []
+    registros = sheet.get_all_values()
     produtos = []
 
     for i, row in enumerate(registros):
