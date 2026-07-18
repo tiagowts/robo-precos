@@ -219,57 +219,110 @@ def renovar_token_ml():
 def extrair_mlb_id(link, mlb_id_coluna):
     """Extrai o MLB ID do link ou da coluna K."""
     if mlb_id_coluna:
-        # Remove tudo que não é dígito e prefixa com MLB
         apenas_digitos = re.sub(r"\D", "", mlb_id_coluna)
         if apenas_digitos:
             return "MLB" + apenas_digitos
 
-    # Tenta extrair do link
-    match = re.search(r"MLB[_-]?(\d{7,})", link, re.IGNORECASE)
+    # Tenta wid=MLB... (query param)
+    match = re.search(r"wid=MLB(\d{7,})", link, re.IGNORECASE)
     if match:
         return "MLB" + match.group(1)
 
-    # Tenta seguir o redirect do link encurtado
-    try:
-        resp = requests.get(link, allow_redirects=True, timeout=15,
-                            headers={"User-Agent": "Mozilla/5.0"})
-        url_final = resp.url
-        match = re.search(r"MLB[_-]?(\d{7,})", url_final, re.IGNORECASE)
-        if match:
-            return "MLB" + match.group(1)
-    except Exception:
-        pass
+    # Tenta /p/MLB... ou /MLB... (path)
+    match = re.search(r"/p?/?MLB[_-]?(\d{7,})", link, re.IGNORECASE)
+    if match:
+        return "MLB" + match.group(1)
+
+    # Tenta MLB... genérico
+    match = re.search(r"MLB[U_-]?(\d{7,})", link, re.IGNORECASE)
+    if match:
+        return "MLB" + match.group(1)
 
     return None
 
 
-def buscar_preco_mercadolivre(mlb_id, access_token):
-    """Busca o preço do produto no Mercado Livre via API oficial."""
-    url = f"{API_BASE}/items/{mlb_id}"
-    headers = {"Authorization": f"Bearer {access_token}"}
+def buscar_preco_mercadolivre(mlb_id, access_token=None):
+    """Busca o preço do Mercado Livre extraindo da página do produto."""
+    url = f"https://www.mercadolivre.com.br/p/{mlb_id}"
 
-    resp = requests.get(url, headers=headers, timeout=15)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept-Language": "pt-BR,pt;q=0.9",
+        "Accept": "text/html,application/xhtml+xml"
+    }
 
-    if resp.status_code == 200:
-        data = resp.json()
-        preco = data.get("price")
-        disponivel = data.get("available_quantity", 0) > 0 or data.get("status") == "active"
-        return {"preco": preco, "disponivel": disponivel}
-    elif resp.status_code == 404:
-        print(f"[ML] Produto {mlb_id} não encontrado (404)")
-        return {"preco": None, "disponivel": False}
-    elif resp.status_code == 401:
-        print(f"[ML] Token expirado, renovando...")
-        novo_token = renovar_token_ml()
-        if novo_token:
-            headers["Authorization"] = f"Bearer {novo_token}"
-            resp = requests.get(url, headers=headers, timeout=15)
-            if resp.status_code == 200:
-                data = resp.json()
-                return {"preco": data.get("price"), "disponivel": True}
-        return {"preco": None, "disponivel": False}
-    else:
-        print(f"[ML] Erro {resp.status_code} para {mlb_id}")
+    try:
+        resp = requests.get(url, headers=headers, timeout=15)
+
+        if resp.status_code != 200:
+            # Tenta com /mlb-... no path
+            url2 = f"https://www.mercadolivre.com.br/MLB-{mlb_id.replace('MLB', '')}-_JM"
+            resp = requests.get(url2, headers=headers, timeout=15)
+
+        if resp.status_code != 200:
+            print(f"[ML] Página não encontrada para {mlb_id}")
+            return {"preco": None, "disponivel": False}
+
+        html = resp.text
+
+        preco = None
+
+        # Estratégia 1: JSON-LD (structured data)
+        match = re.search(
+            r'<script[^>]*type="application/ld\+json"[^>]*>([\s\S]*?)</script>', html
+        )
+        if match:
+            try:
+                dados = json.loads(match.group(1))
+                if "offers" in dados and "price" in dados["offers"]:
+                    preco = float(dados["offers"]["price"])
+            except Exception:
+                pass
+
+        # Estratégia 2: <meta itemprop="price" content="...">
+        if not preco:
+            match = re.search(r'<meta\s+itemprop="price"\s+content="([\d.]+)"', html)
+            if match:
+                preco = float(match.group(1))
+
+        # Estratégia 3: window.__INITIAL_STATE__
+        if not preco:
+            match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({[\s\S]*?});', html)
+            if match:
+                try:
+                    estado = json.loads(match.group(1))
+                    preco = (
+                        estado.get("initialState", {})
+                        .get("product", {})
+                        .get("price", 0)
+                    )
+                except Exception:
+                    pass
+
+        # Estratégia 4: andes-money-amount__fraction no HTML
+        if not preco:
+            match = re.search(
+                r'andes-money-amount__fraction[^>]*>([\d.]+)<', html
+            )
+            if match:
+                preco = float(match.group(1).replace(".", ""))
+
+        # Estratégia 5: "price":123.45 no HTML
+        if not preco:
+            match = re.search(r'"price"\s*:\s*([\d.]+)', html)
+            if match:
+                preco = float(match.group(1))
+
+        disponivel = "product-not-found" not in html and "404" not in html[:500]
+
+        if preco:
+            return {"preco": preco, "disponivel": disponivel}
+        else:
+            print(f"[ML] Não conseguiu extrair preço de {mlb_id}")
+            return {"preco": None, "disponivel": False}
+
+    except Exception as e:
+        print(f"[ML] Erro ao acessar {mlb_id}: {e}")
         return {"preco": None, "disponivel": False}
 
 
@@ -480,21 +533,20 @@ def main():
         if p["plataforma"] == "Mercado Livre":
             mlb_id = extrair_mlb_id(p["link"], p["mlb_id"])
             if not mlb_id:
-                print(f"    ⚠️ MLB ID não encontrado")
+                print(f"    ⚠️ MLB ID não encontrado no link")
                 atualizar_preco(sheet, p["linha"], None, "⚠️ Sem MLB ID")
                 continue
 
             print(f"    MLB ID: {mlb_id}")
-            if not ml_token:
-                print(f"    ❌ Sem token ML")
-                atualizar_preco(sheet, p["linha"], None, "❌ Sem token API")
-                continue
+            resultado = buscar_preco_mercadolivre(mlb_id)
 
-            resultado = buscar_preco_mercadolivre(mlb_id, ml_token)
             if resultado["preco"]:
                 print(f"    ✅ R$ {resultado['preco']}")
                 atualizar_preco(sheet, p["linha"], resultado["preco"], "✅ Ativo")
                 p["preco"] = resultado["preco"]
+                # Salva MLB ID na coluna K para acelerar nas próximas execuções
+                if not p["mlb_id"]:
+                    sheet.update_cell(p["linha"], COL_MLB_ID, mlb_id)
             else:
                 print(f"    ❌ Indisponível")
                 atualizar_preco(sheet, p["linha"], None, "❌ Indisponível")
@@ -517,13 +569,7 @@ def main():
                 print(f"    ❌ Não conseguiu extrair preço")
                 atualizar_preco(sheet, p["linha"], None, "⚠️ Bloqueado")
 
-        # Salva MLB ID na coluna K se descobriu agora
-        if p["plataforma"] == "Mercado Livre" and not p["mlb_id"]:
-            mlb_id = extrair_mlb_id(p["link"], "")
-            if mlb_id:
-                sheet.update_cell(p["linha"], COL_MLB_ID, mlb_id)
-
-        time.sleep(0.5)  # pausa entre requisições
+        time.sleep(0.3)  # pausa entre requisições
 
     # 5. Histórico + métricas + notificações
     print("\n[5/5] Finalizando...")
